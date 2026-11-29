@@ -3,13 +3,16 @@
 Sync new photos from the Google Drive "My Space" folder into the BeniTia site.
 
 What it does, every time it runs (GitHub Actions runs it every 15 minutes):
-  1. Lists the image files in the Drive folder (videos and other files are ignored).
+  1. Lists the image and video files in the Drive folder (other files are ignored).
   2. Any image it has not seen before is downloaded, turned into two WebP files
      (public/photos/full = 1600px, public/photos/thumb = 640px), and its camera
      data (ISO, aperture, shutter, date, camera) is read.
   3. It is added to src/auto-photos.json, which the site turns into a new frame
      at the end of the film strip (and a new photo on the Index).
   4. Photos are NEVER removed, even if you delete them from Drive.
+  5. Videos work the same way: each becomes a web-friendly MP4 in public/videos
+     (H.264, at most 1280px, at most MAX_VIDEO_SECONDS long) plus a poster still
+     in public/photos, and plays on the film strip like the photos.
 
 If nothing is new it changes nothing, so the workflow makes no commit.
 
@@ -25,7 +28,10 @@ import io
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -39,7 +45,10 @@ THUMB = ROOT / "public" / "photos" / "thumb"
 AUTO = ROOT / "src" / "auto-photos.json"   # photos this script added
 SEEN = ROOT / "data" / "drive-seen.json"   # Drive file ids already handled
 CONTENT = ROOT / "src" / "content.js"      # the hand-made rolls
+VIDEOS = ROOT / "public" / "videos"
 MAX_PER_RUN = 40                           # keep each run short
+MAX_VIDEO_SECONDS = 60                     # longer videos are cut to their first minute
+MAX_VIDEO_MB = 500                         # bigger uploads are skipped (too heavy for a website)
 MONTHS = "JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC".split()
 
 
@@ -105,6 +114,57 @@ def convert(data, pid):
     return {"w": big.width, "h": big.height, **meta}
 
 
+def is_video(f):
+    return (f.get("mimeType") or "").startswith("video/")
+
+
+def probe(path):
+    out = subprocess.run(["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
+                         capture_output=True, text=True, check=True).stdout
+    return json.loads(out)
+
+
+def convert_video(data, pid):
+    """MP4 for the web + poster stills; returns size, duration and date/camera"""
+    if not shutil.which("ffmpeg"):
+        raise RuntimeError("ffmpeg is not installed")
+    VIDEOS.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / "in"
+        src.write_bytes(data)
+        info = probe(src)
+        tags = info.get("format", {}).get("tags", {})
+        has_audio = any(st.get("codec_type") == "audio" for st in info.get("streams", []))
+        out = VIDEOS / f"{pid}.mp4"
+        # ffmpeg turns sideways phone videos upright by itself; -2 keeps sizes even (H.264 needs that)
+        scale = "scale='if(gte(iw,ih),min(1280,iw),-2)':'if(gte(iw,ih),-2,min(1280,ih))'"
+        cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(src), "-t", str(MAX_VIDEO_SECONDS),
+               "-map", "0:v:0", "-vf", scale, "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
+               "-pix_fmt", "yuv420p", "-movflags", "+faststart"]
+        cmd += (["-map", "0:a:0", "-c:a", "aac", "-b:a", "128k"] if has_audio else ["-an"])
+        subprocess.run(cmd + [str(out)], check=True)
+        o = probe(out)
+        vs = next(st for st in o["streams"] if st.get("codec_type") == "video")
+        dur = float(o["format"]["duration"])
+        poster = Path(tmp) / "poster.png"
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", str(min(0.4, dur / 3)), "-i", str(out),
+                        "-frames:v", "1", str(poster)], check=True)
+        im = Image.open(poster).convert("RGB")
+        FULL.mkdir(parents=True, exist_ok=True)
+        THUMB.mkdir(parents=True, exist_ok=True)
+        big = im.copy(); big.thumbnail((1600, 1600), Image.LANCZOS); big.save(FULL / f"{pid}.webp", quality=80, method=6)
+        small = im.copy(); small.thumbnail((640, 640), Image.LANCZOS); small.save(THUMB / f"{pid}.webp", quality=78, method=6)
+    when = tags.get("com.apple.quicktime.creationdate") or tags.get("creation_time") or ""
+    date = None
+    if re.match(r"\d{4}-\d\d-\d\d", when):
+        y, m, d = when[:10].split("-")
+        date = f"{d}.{m}.{y}"
+    model = tags.get("com.apple.quicktime.model")
+    return {"type": "video", "src": f"videos/{pid}.mp4", "w": int(vs["width"]), "h": int(vs["height"]),
+            "duration": round(dur, 1), "iso": None, "f": None, "shutter": None,
+            "date": date, "camera": model.strip() if model else None}
+
+
 def title_for(meta, created):
     """'25 NOV 2026' from the photo's own date, else the upload date"""
     if meta.get("date"):
@@ -125,12 +185,13 @@ class DriveSource:
         self.folder = folder_id
 
     def list(self):
-        q = f"'{self.folder}' in parents and mimeType contains 'image/' and trashed = false"
+        q = (f"'{self.folder}' in parents and trashed = false and "
+             "(mimeType contains 'image/' or mimeType contains 'video/')")
         files, token = [], None
         while True:
             r = self.svc.files().list(
                 q=q, pageSize=200, pageToken=token, orderBy="createdTime",
-                fields="nextPageToken, files(id, name, mimeType, createdTime)",
+                fields="nextPageToken, files(id, name, mimeType, createdTime, size)",
                 supportsAllDrives=True, includeItemsFromAllDrives=True).execute()
             files += r.get("files", [])
             token = r.get("nextPageToken")
@@ -150,6 +211,7 @@ class DriveSource:
 class LocalSource:
     """a plain folder, for testing without Google"""
     EXT = {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp"}
+    VID = {".mov", ".mp4", ".m4v", ".webm"}
 
     def __init__(self, folder):
         self.folder = Path(folder)
@@ -157,9 +219,12 @@ class LocalSource:
     def list(self):
         out = []
         for p in sorted(self.folder.iterdir(), key=lambda p: p.stat().st_mtime):
-            if p.suffix.lower() in self.EXT:
+            ext = p.suffix.lower()
+            if ext in self.EXT or ext in self.VID:
                 t = dt.datetime.fromtimestamp(p.stat().st_mtime, dt.timezone.utc)
-                out.append({"id": "local:" + p.name, "name": p.name, "createdTime": t.isoformat()})
+                out.append({"id": "local:" + p.name, "name": p.name, "createdTime": t.isoformat(),
+                            "size": str(p.stat().st_size),
+                            "mimeType": ("video/" if ext in self.VID else "image/") + ext[1:]})
         return out
 
     def download(self, f):
@@ -188,7 +253,8 @@ def main():
     added, skipped = [], 0
 
     files = src.list()
-    print(f"Photos visible in the folder: {len(files)}")
+    nv = sum(1 for f in files if is_video(f))
+    print(f"Visible in the folder: {len(files) - nv} photo(s), {nv} video(s)")
     if not files and not args.local:
         print("::warning::Can't see any photos. Share the My Space folder with the email above (Viewer).")
     for f in files:
@@ -203,8 +269,12 @@ def main():
             skipped += 1
             print(f"skip   {f['name']} (already on the site as {pid})")
             continue
+        if is_video(f) and int(f.get("size") or 0) > MAX_VIDEO_MB * 1024 * 1024:
+            print(f"skip   {f['name']} (bigger than {MAX_VIDEO_MB} MB)")
+            continue
         try:
-            meta = convert(src.download(f), pid)
+            data = src.download(f)
+            meta = convert_video(data, pid) if is_video(f) else convert(data, pid)
         except Exception as e:  # not marked as seen, so it is retried next run
             print(f"ERROR  {f['name']}: {e}")
             continue
@@ -223,7 +293,7 @@ def main():
     if added or skipped:
         save(AUTO, auto)
         save(SEEN, sorted(seen))
-    print(f"Done: {len(added)} new photo(s), {skipped} duplicate(s) skipped.")
+    print(f"Done: {len(added)} new item(s), {skipped} duplicate(s) skipped.")
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
             fh.write(f"added={len(added)}\n")

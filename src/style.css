@@ -166,6 +166,8 @@ body[data-view="project"] #project { opacity: 1; visibility: visible; transition
   background: rgba(11,11,11,.45); cursor: pointer; transition: background .3s, color .3s; letter-spacing: .12em;
 }
 .p-nav button:hover { background: #eee; color: #111; }
+#p-sound[hidden] { display: none; }
+#p-sound[aria-pressed="true"] { background: #eee; color: #111; }
 #p-hint { position: fixed; right: calc(var(--pad) + 58px); bottom: 30px; color: #8a8a8a; transition: opacity .4s; }
 body.single #p-hint { opacity: 0; }
 

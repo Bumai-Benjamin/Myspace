@@ -130,6 +130,11 @@ export function initMusic() {
   requestAnimationFrame(spin);
 }
 
+// used when a video's sound is turned on
+export function pauseMusic() {
+  if (controller && playing) controller.pause();
+}
+
 export function toggleSheet(force) {
   isOpen = force ?? !isOpen;
   body.classList.toggle('sheet-open', isOpen);
@@ -155,7 +160,9 @@ function loadApi() {
       mark(current);
       c.addListener('playback_update', (e) => {
         const d = e.data || {};
+        const was = playing;
         playing = !d.isPaused && !d.isBuffering;
+        if (playing && !was) dispatchEvent(new Event('benitia:music-play')); // videos go quiet
         body.classList.toggle('music-on', playing);
         $('#disc').setAttribute('aria-label', playing ? 'Music playing: open the soundtrack' : 'Music: open the soundtrack');
         if (d.duration) $('#disc').style.setProperty('--p', Math.min(1, d.position / d.duration).toFixed(4));

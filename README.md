@@ -21,6 +21,7 @@ npm run build    # makes the production site in /dist
 | File | What it does |
 | --- | --- |
 | `src/main.js` | The whole app: scroll physics, the bending film-strip shader, the index grid, the photo view, routing (`#work`, `#index`, `#info`, `#<roll>`) |
+| `src/video.js` | Video playback: one `<video>` per clip as a WebGL texture, played only while on screen |
 | `src/filmtex.js` | Draws each film frame (sprocket holes, edge printing) with Canvas 2D, then it becomes a WebGL texture |
 | `src/style.css` | HUD, menu, project text, Info page, rolling-digit counters |
 
@@ -41,7 +42,13 @@ by itself, usually within 15–20 minutes:
    end of the film strip (and a new photo on the Index).
 4. The workflow commits and pushes, and Netlify redeploys the site.
 
-Rules: only images count (videos are skipped); a file with the same name as a photo
+**Videos too:** a video dropped in the folder becomes a web MP4 in `public/videos`
+(H.264, max 1280px, max 60 seconds, cut after that) with a poster still. It plays
+muted inside its film frame while on screen; in the roll view there is a **Sound**
+button (turning it on pauses the Spotify soundtrack). Videos over 500 MB are skipped.
+Change the limits at the top of `scripts/sync_drive.py`.
+
+Rules: only images and videos count; a file with the same name as a photo
 already on the site is treated as a duplicate; photos are **never removed**, even if
 you delete them from Drive. To rename a new frame or add a caption, edit its `title`
 or `caption` in `src/auto-photos.json`.

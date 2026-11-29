@@ -35,7 +35,7 @@ function cover(g, img, x, y, w, h, focusY = 0.38) {
   g.drawImage(img, sx, sy, sw, sh, x, y, w, h);
 }
 
-export function drawFilmFrame(img, { w = 1024, h = 1000, num = 1, name = 'BENITIA', stock = '400', code = 'BT-36' } = {}) {
+export function drawFilmFrame(img, { w = 1024, h = 1000, num = 1, name = 'BENITIA', stock = '400', code = 'BT-36', video = null } = {}) {
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
   const g = c.getContext('2d');
@@ -93,7 +93,17 @@ export function drawFilmFrame(img, { w = 1024, h = 1000, num = 1, name = 'BENITI
   g.fillText(String(num), w * 0.08, by);
   g.fillText('▸', w * 0.2, by);
   g.fillText(`${num}A`, w * 0.56, by);
-  g.fillText('▸', w * 0.7, by);
+  if (video) {
+    // videos: running time on the edge, and a play mark on the poster
+    g.fillText(`▶ ${video}`, w * 0.74, by);
+    const r = Math.round(h * 0.055), cx = wx + r * 1.6, cy = wy + r * 1.6;
+    g.fillStyle = 'rgba(0,0,0,.45)';
+    g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fill();
+    g.fillStyle = 'rgba(255,255,255,.92)';
+    g.beginPath(); g.moveTo(cx - r * 0.32, cy - r * 0.45); g.lineTo(cx + r * 0.5, cy); g.lineTo(cx - r * 0.32, cy + r * 0.45); g.closePath(); g.fill();
+  } else {
+    g.fillText('▸', w * 0.7, by);
+  }
   return c;
 }
 

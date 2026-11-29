@@ -10,7 +10,8 @@ import gsap from 'gsap';
 import './style.css';
 import { SITE, ROLLS } from './content.js';
 import { loadImage, drawFilmFrame, makeGrain } from './filmtex.js';
-import { initMusic } from './music.js';
+import { initMusic, pauseMusic } from './music.js';
+import { isVideo, getVideo, want, muteAll, fmtDur, coverCrop } from './video.js';
 import { initIntro, maybeIntro, openIntro } from './intro.js';
 
 // ── 1. setup ─────────────────────────────────────────────────
@@ -22,7 +23,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const N = ROLLS.length;
 const PHOTOS = [];
 ROLLS.forEach((r, ri) => r.takes.forEach((t, ti) => PHOTOS.push({ ...t, ri, ti })));
-const exif = (t) => (t.iso ? `ISO ${t.iso} · F/${t.f} · ${t.shutter}` : 'ISO — · F/— · —');
+const exif = (t) => (isVideo(t) ? `Video · ${fmtDur(t.duration || 0)}`
+  : t.iso ? `ISO ${t.iso} · F/${t.f} · ${t.shutter}` : 'ISO — · F/— · —');
 const fullSrc = (id) => `photos/full/${id}.webp`;
 const thumbSrc = (id) => `photos/thumb/${id}.webp`;
 
@@ -83,12 +85,21 @@ const STRIP_VERT = /* glsl */ `
     gl_Position = projectionMatrix * modelViewMatrix * vec4(wx, y, z, 1.0);
   }`;
 const FILM_FRAG = /* glsl */ `
-  uniform sampler2D uMap;
-  uniform float uAlpha, uGroup;
+  uniform sampler2D uMap, uVideo;
+  uniform float uAlpha, uGroup, uVid, uOffY;
+  uniform vec2 uCrop;
   varying vec2 vUv;
   varying float vShade;
   void main() {
     vec4 c = texture2D(uMap, vUv);
+    // video frames: the playing clip replaces the poster inside the film window
+    vec2 w0 = vec2(0.03, 0.17), w1 = vec2(0.97, 0.83);
+    if (uVid > 0.5 && vUv.x > w0.x && vUv.x < w1.x && vUv.y > w0.y && vUv.y < w1.y) {
+      vec2 wu = (vUv - w0) / (w1 - w0);
+      wu = vec2((wu.x - 0.5) * uCrop.x + 0.5, (wu.y - 0.5) * uCrop.y + uOffY);
+      float vig = 1.0 - 0.28 * smoothstep(0.32, 0.72, length(vUv - 0.5));
+      c = vec4(texture2D(uVideo, wu).rgb * vig, 1.0);
+    }
     float a = c.a * uAlpha * uGroup;
     if (a < 0.01) discard;               // sprocket holes
     gl_FragColor = vec4(c.rgb * vShade, a);
@@ -128,11 +139,13 @@ const PHOTO_VERT = /* glsl */ `
     gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
   }`;
 const PHOTO_FRAG = /* glsl */ `
-  uniform sampler2D uMap;
-  uniform float uAlpha, uGroup;
+  uniform sampler2D uMap, uVideo;
+  uniform float uAlpha, uGroup, uVid;
   varying vec2 vUv;
   void main() {
-    gl_FragColor = vec4(texture2D(uMap, vUv).rgb, uAlpha * uGroup);
+    vec3 col = texture2D(uMap, vUv).rgb;
+    if (uVid > 0.5) col = texture2D(uVideo, vUv).rgb;
+    gl_FragColor = vec4(col, uAlpha * uGroup);
   }`;
 
 function shaderMesh(geo, uniforms, vert, frag) {
@@ -154,14 +167,19 @@ function buildStrip(coverTex) {
   const count = N * Math.ceil(24 / N); // repeat the rolls so the loop is long enough
   for (let i = 0; i < count; i++) {
     const ri = i % N;
+    const cover = ROLLS[ri].takes[0];
+    const vid = isVideo(cover) ? getVideo(cover) : null;
+    const cc = vid ? coverCrop(cover.w, cover.h) : { crop: new THREE.Vector2(1, 1), offY: 0.5 };
     const u = {
       uMap: { value: coverTex[ri] }, uX: { value: 0 }, uSize: { value: new THREE.Vector2(1, 1) },
       uHover: { value: 0 }, uAlpha: { value: 0 },
       uGroup: strip.alpha, uVel: strip.vel, uAmp: strip.amp, uTime: T,
+      uVideo: { value: vid ? vid.tex : null }, uVid: vid ? vid.ready : { value: 0 },
+      uCrop: { value: cc.crop }, uOffY: { value: cc.offY },
     };
     const mesh = shaderMesh(geoStrip, u, STRIP_VERT, FILM_FRAG);
     strip.group.add(mesh);
-    strip.frames.push({ mesh, u, ri, x: 0 });
+    strip.frames.push({ mesh, u, ri, x: 0, vid });
   }
 }
 
@@ -191,6 +209,15 @@ function updateStrip(dt) {
     f.u.uHover.value += (h - f.u.uHover.value) * Math.min(1, dt * 7);
     if (Math.abs(x) < best) { best = Math.abs(x); bi = i; }
   });
+  // play the clips that are on screen, pause the rest
+  const onScreen = new Map();
+  const stripOn = state.view === 'work' && strip.alpha.value > 0.01;
+  strip.frames.forEach((f) => {
+    if (!f.vid) return;
+    const vis = stripOn && f.u.uAlpha.value > 0.01 && Math.abs(f.x) < VW / 2 + strip.W;
+    onScreen.set(f.vid, onScreen.get(f.vid) || vis);
+  });
+  onScreen.forEach((vis, v) => want(v, 'strip', vis));
   const ri = strip.frames[bi].ri;
   if (ri !== strip.active) {
     strip.active = ri;
@@ -230,6 +257,7 @@ function ensurePool(n) {
     const u = {
       uMap: { value: null }, uSize: { value: new THREE.Vector2() }, uPos: { value: new THREE.Vector2() },
       uHover: { value: 0 }, uAlpha: { value: 1 }, uVel: grid.vel, uGroup: grid.alpha,
+      uVideo: { value: null }, uVid: { value: 0 }, uCrop: { value: new THREE.Vector2(1, 1) }, uOffY: { value: 0.5 },
     };
     const mesh = shaderMesh(geoCell, u, CELL_VERT, FILM_FRAG);
     grid.group.add(mesh);
@@ -305,15 +333,17 @@ function getFullTex(id) {
 async function buildProj(ri) {
   const r = ROLLS[ri];
   const texs = await Promise.all(r.takes.map((t) => getFullTex(t.id)));
-  proj.planes.forEach((p) => { proj.group.remove(p.mesh); p.mesh.material.dispose(); });
+  proj.planes.forEach((p) => { proj.group.remove(p.mesh); p.mesh.material.dispose(); if (p.vid) { want(p.vid, 'proj', false); p.vid.el.muted = true; } });
   proj.planes = r.takes.map((t, i) => {
+    const vid = isVideo(t) ? getVideo(t) : null;
     const u = {
       uMap: { value: texs[i] }, uSize: { value: new THREE.Vector2() }, uY: { value: 0 },
       uScale: { value: 1 }, uAlpha: { value: 1 }, uVel: proj.vel, uGroup: proj.alpha,
+      uVideo: { value: vid ? vid.tex : null }, uVid: vid ? vid.ready : { value: 0 },
     };
     const mesh = shaderMesh(geoPhoto, u, PHOTO_VERT, PHOTO_FRAG);
     proj.group.add(mesh);
-    return { mesh, u, aspect: t.w / t.h };
+    return { mesh, u, aspect: t.w / t.h, vid };
   });
   layoutProj();
 }
@@ -354,6 +384,11 @@ function updateProj(dt) {
     p.u.uY.value = -(i * proj.step) + proj.y;
     const a = i === proj.index ? 1 : 0.18;
     p.u.uAlpha.value += (a - p.u.uAlpha.value) * Math.min(1, dt * 6);
+    if (p.vid) {
+      const on = state.view === 'project' && i === proj.index;
+      want(p.vid, 'proj', on);
+      p.vid.el.muted = !(on && sound.on);
+    }
   });
 }
 
@@ -624,8 +659,30 @@ function fillTake() {
     setTimeout(() => { el.textContent = cap; el.classList.remove('swap'); if (mobile) layoutProj(false); }, reduce ? 0 : 250);
   }
   if (mobile) layoutProj(false);
-  live(`${r.title}, frame ${proj.index + 1} of ${r.takes.length}`);
+  updateSoundBtn();
+  live(`${r.title}, ${isVideo(t) ? 'video' : 'frame'} ${proj.index + 1} of ${r.takes.length}`);
 }
+
+// Sound for videos: off by default (browsers only autoplay muted clips).
+// Turning it on pauses the Spotify soundtrack; starting a song mutes videos again.
+const sound = { on: false };
+function updateSoundBtn() {
+  const t = proj.ri >= 0 ? ROLLS[proj.ri].takes[proj.index] : null;
+  const b = $('#p-sound');
+  b.hidden = !isVideo(t);
+  b.textContent = sound.on ? 'Sound on' : 'Sound off';
+  b.setAttribute('aria-pressed', sound.on);
+}
+$('#p-sound').addEventListener('click', () => {
+  sound.on = !sound.on;
+  const p = proj.planes[proj.index];
+  if (sound.on) {
+    pauseMusic();
+    if (p && p.vid) { p.vid.el.muted = false; p.vid.el.play().catch(() => {}); }
+  } else muteAll();
+  updateSoundBtn();
+});
+addEventListener('benitia:music-play', () => { sound.on = false; muteAll(); updateSoundBtn(); });
 
 let liveT = 0;
 function live(msg) { clearTimeout(liveT); liveT = setTimeout(() => { $('#live').textContent = msg; }, 400); }
@@ -746,8 +803,9 @@ async function boot() {
   const thumbImgs = await Promise.all(PHOTOS.map((p) => safe(loadImage(thumbSrc(p.id))).then((im) => { tick(); return im; })));
 
   const opts = { name: SITE.name, stock: SITE.stock, code: SITE.code };
-  const coverTex = coverImgs.map((im, ri) => texFrom(drawFilmFrame(im, { ...opts, w: 1024, h: 1000, num: ri + 1 }), true));
-  grid.tex = thumbImgs.map((im, i) => texFrom(drawFilmFrame(im, { ...opts, w: 512, h: 500, num: i + 1 }), true));
+  const vmark = (t) => (isVideo(t) ? fmtDur(t.duration || 0) : null);
+  const coverTex = coverImgs.map((im, ri) => texFrom(drawFilmFrame(im, { ...opts, w: 1024, h: 1000, num: ri + 1, video: vmark(ROLLS[ri].takes[0]) }), true));
+  grid.tex = thumbImgs.map((im, i) => texFrom(drawFilmFrame(im, { ...opts, w: 512, h: 500, num: i + 1, video: vmark(PHOTOS[i]) }), true));
   buildStrip(coverTex);
   resize();
   coverTex.concat(grid.tex).forEach((t) => renderer.initTexture(t)); // upload now, not on first view

@@ -53,6 +53,14 @@ already on the site is treated as a duplicate; photos are **never removed**, eve
 you delete them from Drive. To rename a new frame or add a caption, edit its `title`
 or `caption` in `src/auto-photos.json`.
 
+**Faster updates (recommended):** GitHub runs scheduled jobs on quiet repos only every
+few hours. `scripts/drive-watcher.gs` is a Google Apps Script that checks *My Space*
+every 5 minutes from your Google account and starts the sync as soon as something new
+appears (about 2–7 minutes from upload to site). Setup: new project at
+script.google.com → paste the file → Project Settings → Script properties →
+`GITHUB_TOKEN` = a fine-grained GitHub token with access to this repo only and
+**Actions: Read and write** → run `setup` once and allow access.
+
 To check right now instead of waiting: GitHub → **Actions** → *Sync photos from
 Google Drive* → **Run workflow**.
 

@@ -215,5 +215,22 @@
     "caption": "",
     "driveId": "1C3e7OWLXAVdhVSBUIpQcCX5g5HshSGIB",
     "added": "2026-12-11"
+  },
+  {
+    "id": "e203e128-fa5c-4002-bd1e-7773506c6354",
+    "type": "video",
+    "src": "videos/e203e128-fa5c-4002-bd1e-7773506c6354.mp4",
+    "w": 720,
+    "h": 1280,
+    "duration": 9.3,
+    "iso": null,
+    "f": null,
+    "shutter": null,
+    "date": "23.12.2026",
+    "camera": null,
+    "title": "23 DEC 2026",
+    "caption": "",
+    "driveId": "1FhPK9MP9-qyiozrOpallMpQl5rTgDZeL",
+    "added": "2026-12-24"
   }
 ]
